@@ -4,7 +4,7 @@ The private R2 bucket `commonlands-cad-models` contains the original archive and
 
 ## Agent flow
 
-1. Use `resolve_lens_product` to see which returned variants have approved models in `cadModels`.
+1. Use `resolve_lens_product` with the family part number and match the selected full variant SKU to `cadModels[].sku`. From the workspace that will save the file, send a credential-free GET to `https://mcp.commonlands.com/cad/download`. Proceed only if it returns HTTP 200 and the HTML page titled **Commonlands CAD download**. If that check fails, report the access issue before asking for an email.
 2. Call `request_cad_download` with just the mapped full SKU. Show the returned disclosure, ask for the user's email and obtain their permission to share it. The preview expires after 15 minutes.
 3. Submit the same SKU and preview's private `requestToken`, plus the approved `email` and `confirm: true`. Reuse that token for retries. Approval records the user's stated address, the model hash, SKU, time and disclosure version. Mailbox ownership is unverified. Download registration does not subscribe the address to marketing.
 4. Use the supplied HTTPS GET endpoint with its Authorization header. Save the bytes under the returned filename and verify the SHA-256. Clients that show links can present the private `browserUrl`, where a Download button posts the grant. Grant expiry is 15 minutes after approval. HEAD and retrying within that period are supported. Treat the links and tokens as private.
