@@ -1,4 +1,5 @@
 import { getPurchaseOptions, checkoutEstimate } from './purchase-options';
+import { cadEnabled, cadModelForSku, requestCadDownload, serveCad, type CadEnv } from './cad-download';
 import { productMarkdown } from './product-markdown';
 import { resolveLiveProduct, normalizeMountText } from './product-resolver';
 import { fetchReadWithRetry, readFailureCategory } from './upstream-read';
@@ -51,7 +52,7 @@ import {
 import { getCatalogSnapshotStatus } from './snapshot-status';
 import { BodyTooLargeError, readJsonWithLimit, readTextWithLimit } from './http-safety';
 
-export interface Env {
+export interface Env extends CadEnv {
   ENVIRONMENT?: string;
   VERSION?: string;
   GIT_SHA?: string;
@@ -283,6 +284,14 @@ const SERVER_INSTRUCTIONS = [
 ].join(' ');
 
 const TOOLS: ToolDefinition[] = [
+  {
+    name: 'request_cad_download', title: 'Request a STEP model',
+    description: 'Use the CAD mapping returned by resolve_lens_product. Preview with the exact SKU alone. Show the disclosure, ask for the user’s email and permission to share it with Commonlands, then submit the same SKU, requestToken, email and confirm: true. The email is unverified. Download with the supplied Authorization header, or give the user the private browser link. Never publish credentials.',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['sku'],
+      properties: { sku: { type: 'string' }, requestToken: { type: 'string' }, email: { type: 'string', format: 'email' }, confirm: { type: 'boolean' } },
+    },
+  },
   {
     name: 'get_purchase_options', title: 'Check quantity purchase options',
     description: 'Read current Shopify price, currency, online inventory and backorder policy for an exact full SKU and quantity. Base-price arithmetic is not a binding quote; unverified volume terms require an RFQ. Optionally read an existing owner-authorized checkout for shipping/tax estimates. Creates no cart, checkout, order or RFQ.',
@@ -1282,6 +1291,7 @@ function visibleTools(env: Env): ToolDefinition[] {
 }
 
 function isToolEnabled(name: string, env: Env): boolean {
+  if (name === 'request_cad_download') return cadEnabled(env);
   // Self-reported verification booleans are not payment authorization.
   if (name === 'complete_checkout') return false;
   if (name === 'cancel_cart' && !cartEndpointSupportsCancel(env)) return false;
@@ -1295,6 +1305,7 @@ function isToolEnabled(name: string, env: Env): boolean {
 // reads (gated behind the same env flags, but read-only and idempotent) — labeling a
 // cart read destructive adds pointless approval friction in directory clients.
 const MUTATING_TOOL_NAMES = new Set([
+  'request_cad_download',
   'create_cart',
   'update_cart',
   'cancel_cart',
@@ -1890,6 +1901,11 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
     return rpcError(id, { code: -32601, message: `Tool not found: ${params.name}` });
   }
   const args = normalizeAliasedToolArgs(toolName, isRecord(params.arguments) ? params.arguments : {});
+  if (toolName === 'request_cad_download') {
+    const result = toolResult(id, await requestCadDownload(env, args));
+    result.headers.set('cache-control', 'private, no-store');
+    return result;
+  }
   if (toolName === 'get_purchase_options') {
     const options = await getPurchaseOptions(env, args);
     if (options.status !== 'ok' || !options.selection || !options.requestedQuantity || args.checkout_id === undefined) return toolResult(id, options);
@@ -1901,7 +1917,10 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
   }
   if (toolName === 'resolve_lens_product') {
     if (typeof args.sku !== 'string') return rpcError(id, { code: -32602, message: 'sku is required' });
-    return toolResult(id, await resolveLiveProduct(env, args.sku));
+    const result = await resolveLiveProduct(env, args.sku);
+    if (!cadEnabled(env) || result.connector.status !== 'ok') return toolResult(id, result);
+    const cadModels = result.products.flatMap(product => product.variants.flatMap(variant => cadModelForSku(variant.sku) ?? []));
+    return toolResult(id, { ...result, cadModels });
   }
   if (usesLiveProductTruth(env) && LEGACY_PRODUCT_TOOLS.has(toolName)) {
     if (toolName === 'prepare_shopify_purchase_handoff' || toolName === 'get_purchase_route_options') {
@@ -3591,6 +3610,11 @@ assertSafePublicCatalogUrls();
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname === '/cad/download') {
+      const limited = await enforceRateLimits(request, env);
+      return limited ?? serveCad(request, env);
+    }
 
     if (url.pathname === '/catalog' || url.pathname.startsWith('/products/')) {
       if (request.method !== 'GET') return methodNotAllowed();
