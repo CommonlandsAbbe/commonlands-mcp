@@ -286,7 +286,12 @@ const SERVER_INSTRUCTIONS = [
 const TOOLS: ToolDefinition[] = [
   {
     name: 'request_cad_download', title: 'Request a STEP model',
-    description: 'Use the CAD mapping returned by resolve_lens_product. Preview with the exact SKU alone. Show the disclosure, ask for the user’s email and permission to share it with Commonlands, then submit the same SKU, requestToken, email and confirm: true. The email is unverified. Download with the supplied Authorization header, or give the user the private browser link. Never publish credentials.',
+    description: [
+      'Request a STEP file for a full variant SKU listed in resolve_lens_product.cadModels.',
+      'Before requesting a preview or asking for an email, use the workspace that will save the file to GET https://mcp.commonlands.com/cad/download without credentials. Expect HTTP 200 and the HTML page titled "Commonlands CAD download". If the workspace cannot make this request or the check fails, stop before registration and report the access issue.',
+      'Preview with the selected SKU alone. Show the disclosure and ask permission to share the user’s email with Commonlands. After approval, send the same sku, requestToken, email and confirm: true. The address is unverified.',
+      'Use agentDownload with its supplied Authorization header or give the user the private browserUrl. Keep credentials private and check the saved file against model.bytes and model.sha256.',
+    ].join(' '),
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['sku'],
       properties: { sku: { type: 'string' }, requestToken: { type: 'string' }, email: { type: 'string', format: 'email' }, confirm: { type: 'boolean' } },
@@ -305,7 +310,7 @@ const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'resolve_lens_product', title: 'Resolve a live lens product',
-    description: 'Resolve a lens family or exact full SKU to current published Shopify variants. A family requires explicit variant selection; no fixture specifications or inferred configuration. Use the optical part number with calculate_field_of_view for sensor-specific optics.',
+    description: 'Resolve a lens family such as CIL034 to published Shopify variants. Select the full SKU from products[].variants[] using its selectedOptions, or look up that SKU directly. For STEP files, match the selected SKU to cadModels[].sku when available. Use the optical part number with calculate_field_of_view for sensor-specific optics.',
     inputSchema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'], additionalProperties: false },
   },
   {

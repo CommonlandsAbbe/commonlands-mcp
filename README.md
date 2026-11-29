@@ -8,6 +8,7 @@ Public MCP server for Commonlands precision optics. Use it to choose M12/C-mount
 - UCP discovery: `https://mcp.commonlands.com/.well-known/ucp`
 - Health check: `https://mcp.commonlands.com/healthz`
 - Client setup details: [`docs/client-connections.md`](docs/client-connections.md)
+- [Connect your assistant on Commonlands.com](https://commonlands.com/pages/agentic-mcp-for-m12-lenses-and-optics) · [Find a STEP file by part number](#from-a-lens-family-to-a-step-file)
 - Agent instruction guide: [`docs/agent-instructions.md`](docs/agent-instructions.md)
 - Full live guide: [`docs/live-usage-and-integrations.md`](docs/live-usage-and-integrations.md)
 
@@ -21,7 +22,8 @@ Use match_lens_to_sensor to find candidates. Use calculate_field_of_view for
 final lens/sensor FoV and distortion; preserve its method and status.
 If available in tools/list, use assess_lens_requirements to check explicit limits.
 Report satisfied, failed and unknown checks separately.
-Resolve the chosen family with resolve_lens_product and select a full SKU.
+Resolve the chosen family with resolve_lens_product. Show its options and
+select the matching full SKU from the returned variants.
 Use get_purchase_options for current price, stock and the requested quantity.
 Confirm variants, quantities and totals with the buyer before cart or RFQ actions.
 ```
@@ -30,13 +32,21 @@ Confirm variants, quantities and totals with the buyer before cart or RFQ action
 
 1. Call `tools/list` and trust the live list over docs.
 2. For sensor-specific lens finding, call `match_lens_to_sensor` first, then call `calculate_field_of_view` for final candidate lens/sensor FoV claims.
-3. Use `search_lens_catalog` only for broad SKU/title/mount/lens-type discovery. It does not replace per-sensor FoV calculation.
+3. Use `search_lens_catalog` to find optical part numbers or look up lens specifications. For total track length to the image plane, read `totalTrackLengthMm`. A null value means the length is unknown. The raw `ttl` ends at the surface named by `ttlReference`.
 4. Get per-object grounding with `resources/read` for `commonlands://sensors/{part}` or `commonlands://lenses/{sku}` when needed.
 5. Use `get_lens_distortion_profile` for distortion/model/status questions. Do not invent polynomial coefficients or claim measured correction when the response says source-display-only.
 6. Use `prompts/list` / `prompts/get` with `select_lens_for_sensor_fov_working_distance` when a client surfaces MCP prompts.
 7. Verify purchasable truth with `read_shopify_products` before quoting final SKU, URL, price, availability, Shopify IDs, or cart payloads.
 8. Create/update a Shopify cart only after explicit buyer confirmation of line items and quantities.
 9. For an agent-authorized purchase, use the cart response `agent_checkout` route in the buyer's separate [Shop MCP connection](https://shop.dev/docs/connect), before converting the cart through Commonlands. Shop handles sign-in and payment approval. Otherwise send the buyer to Shopify's returned checkout URL.
+
+## From a lens family to a STEP file
+
+Call `resolve_lens_product` with `{"sku":"CIL034"}`. Each entry in `products[].variants[]` has a full SKU and its aperture, mechanical version and filter in `selectedOptions`. For F/2.7, M12A and the 660 nm IR-cut filter, the returned SKU is `CIL034-F2.7-M12A660`. Match that exact SKU to `cadModels[].sku`. If there is no match, that variant has no approved STEP file listed.
+
+1. From the workspace that will **save the file**, send a GET to `https://mcp.commonlands.com/cad/download` without credentials. Expect HTTP 200 and an HTML page titled **Commonlands CAD download**. If the workspace cannot reach it or gets a different response, stop before collecting an email. A working MCP connection alone does not test file access.
+2. Call `request_cad_download` with just the matched SKU. Show the returned disclosure and ask permission to share the address with Commonlands. After approval, send the same SKU and `requestToken` with the email and `confirm: true`. Commonlands records the stated address and requested model. Mailbox ownership is unverified.
+3. Fetch `agentDownload.url` with the supplied header within 15 minutes of approval. Check the saved byte count and SHA-256 against the model metadata. Keep the token and browser link private. [CAD pilot details](docs/cad-pilot.md)
 
 ## FoV rule
 
@@ -60,7 +70,7 @@ If fixture data conflicts with `read_shopify_products` or the live FoV/sensor ba
 
 ## Current live surface
 
-The production tool list depends on enabled features. This branch adds live product resolution and quantity purchase options and removes fixture aliases from discovery. It retains `create_cart`, `get_cart`, `update_cart`, `cancel_cart`, `create_checkout`, and `get_checkout`. Commerce uses Shopify UCP at `https://commonlands.com/api/ucp/mcp`. `complete_checkout` is disabled on Commonlands. Cart responses include an `agent_checkout` route to the buyer's separate Shop MCP connection, where authorized agents can complete eligible purchases. Customers can also review and pay on Shopify. Always trust live `tools/list`. See [cart and checkout integration](docs/commerce.md).
+On November 29, 2026, production advertised 22 tools, including `request_cad_download`. Check `tools/list` on your connection for current availability. Commerce uses Shopify UCP at `https://commonlands.com/api/ucp/mcp`. Cart responses include an `agent_checkout` route to the buyer's separate Shop MCP connection, where authorized agents can complete eligible purchases. Customers can also review and pay on Shopify. See [cart and checkout integration](docs/commerce.md).
 
 Key tools:
 
@@ -245,7 +255,7 @@ Non-secret config lives in `wrangler.toml` `[vars]`; credentials are Worker secr
 | `SENSOR_DDB_REGION` | `[vars]` | DynamoDB sensor table region. |
 | `FOV_API_KEY` | **secret** | Shared key the Worker sends to the FoV Lambda (`x-api-key`); must match the Lambda's `FOV_API_KEY` exactly (byte-for-byte, no trailing newline). |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | **secret** | Read-only IAM user credentials the Worker uses to read the sensor DynamoDB table (SigV4). |
-| `CLOUDFLARE_API_TOKEN` | **GitHub Actions secret** | Token with `Workers Scripts: Edit` used by the Deploy workflow. |
+| `ENABLE_CAD_DOWNLOADS` | Worker variable | Enables the STEP pilot with the `CAD_DB` database and `CAD_MODELS` bucket bound. |
 
 ### AWS / DynamoDB notes
 
@@ -276,10 +286,16 @@ curl -X POST http://localhost:8787/mcp \
 
 ## Deploy
 
-Production deployment is manual from a trusted computer using Wrangler's browser
-OAuth login. GitHub runs checks only; no Cloudflare deployment token is required
-in GitHub Actions. Merge the reviewed release branch and pull it before deploying.
-The source `wrangler.toml` intentionally does not define local build metadata.
+Cloudflare Workers Builds uses the connected `main` branch. The build command
+is `npm run verify`. The production deploy command applies pending CAD migrations
+before enabling downloads:
+
+```sh
+npx wrangler d1 migrations apply CAD_DB --remote && node scripts/deploy.mjs --var ENABLE_CAD_DOWNLOADS:true
+```
+
+GitHub Actions runs checks. Cloudflare manages the build credential.
+For a manual release from a trusted computer, use a clean checkout of the reviewed commit:
 
 ```powershell
 npm ci
@@ -288,7 +304,8 @@ npm run verify
 Remove-Item Env:CLOUDFLARE_API_TOKEN, Env:CF_API_TOKEN, Env:CLOUDFLARE_API_KEY, Env:CF_API_KEY -ErrorAction SilentlyContinue
 npx wrangler login
 npx wrangler whoami
-npm run deploy
+npx wrangler d1 migrations apply CAD_DB --remote
+node scripts/deploy.mjs --var ENABLE_CAD_DOWNLOADS:true
 Invoke-RestMethod https://mcp.commonlands.com/healthz
 ```
 
@@ -357,4 +374,3 @@ shipping/tax estimates. Unverified volume pricing and delivery dates stay unknow
 Web-only agents can read `/catalog` with cursor pagination or `/products/{full-SKU}`
 on the MCP host. Add `?format=markdown` for a readable specification record. These
 routes use the same live Shopify adapter and return `Cache-Control: no-store`.
-They become available only after manual deployment of this branch.
