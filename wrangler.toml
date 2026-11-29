@@ -15,6 +15,7 @@ invocation_logs = true
 [observability.traces]
 
 [vars]
+ENABLE_CAD_DOWNLOADS = "false"
 # Approved cart and checkout handoff. Shopify owns state and hosts payment.
 ENABLE_COMMERCE_MUTATION_TOOLS = "true"
 SHOPIFY_CART_MCP_ENDPOINT = "https://commonlands.com/api/ucp/mcp"
@@ -47,6 +48,15 @@ SENSOR_DDB_REGION = "us-west-2"
 [[analytics_engine_datasets]]
 binding = "MCP_ANALYTICS"
 dataset = "commonlands_mcp_events"
+
+[[r2_buckets]]
+binding = "CAD_MODELS"
+bucket_name = "commonlands-cad-models"
+
+[[d1_databases]]
+binding = "CAD_DB"
+database_name = "commonlands-cad-leads"
+database_id = "7a446983-c64c-4715-874f-5a8752a7a3fd"
 
 # Per-IP abuse controls for the public endpoint (Workers Rate Limiting API).
 # Global budget for all /mcp requests, plus a stricter budget for cart
