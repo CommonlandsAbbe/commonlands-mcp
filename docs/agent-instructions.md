@@ -14,6 +14,13 @@ Catalog EFL, image circle, max FoV/FOV@image-circle, and distortion display fiel
 
 There is no `find_lenses` tool in the current public surface. For "find lenses for this sensor/target FoV" requests, the closest correct path is `match_lens_to_sensor`, optionally followed by `match_lens_to_sensor`, `compare_lenses`, and `read_shopify_products`.
 
+## Product inquiries
+
+1. Search with the customer's product terms, for example `search_lens_catalog({"query":"9mm IR corrected M12"})`. A `nominal_product_handle` match uses the product name in the URL. Report the optical EFL from `eflMm` (9.1 mm for CIL092). For an exact EFL requirement, search for `9mm EFL`.
+2. If the catalog returns no candidates, try `read_shopify_products({"query":"9mm"})` before ruling the product out. Check whether the customer needs a fixed lens or a zoom covering that length.
+3. Call `resolve_lens_product({"sku":"CIL092"})` and confirm the filter option. IR correction describes the optics. It does not select an IR-cut filter.
+4. Check the selected full SKU and requested quantity with `get_purchase_options`. Use `read_shopify_products` to verify price and stock per variant. Confirm dispatch, lead time and destination eligibility separately before promising shipment.
+
 ## Default Lens-Selection Workflow
 
 1. Identify the sensor model or active dimensions, resolution and pixel pitch.

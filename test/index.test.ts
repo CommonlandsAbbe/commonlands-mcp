@@ -2656,6 +2656,60 @@ describe('Commonlands MCP Worker', () => {
     expect(skus).not.toContain('CIL078');
   });
 
+  describe('customer lens searches', () => {
+    const lenses = [
+      { partNum: 'CIL190', efl: 19, handle: '19mm-m12-lens' },
+      { partNum: 'CIL819', efl: 1.9, handle: 'small-2mm-lens' },
+      { partNum: 'CIL083', efl: 8.1, handle: 'low-distortion-8mm-m12-lenses' },
+      { partNum: 'CIL092', efl: 9.1, handle: 'ir-corrected-9mm-m12-lens' },
+      { partNum: 'CIL513', efl: 16, handle: '12mm-c-mount-lens-cil513', mount: 'C FA' },
+      { partNum: 'CIL562', efl: 8, handle: '8mm-c-mount-lens-12mp-cil562', mount: 'C FA' },
+    ].map(({ handle, ...lens }) => ({
+      hfov: 39, mount: 'M12', f_num: 2.6, resolution: '12MP', ...lens,
+      url: `https://commonlands.com/products/${handle}`,
+    }));
+
+    async function search(query: string, limit = 10) {
+      globalThis.fetch = async () => Response.json({ lenses, count: lenses.length, errors: [] });
+      const { body } = await rpc('tools/call', {
+        name: 'search_lens_catalog', arguments: { query, limit },
+      }, 'customer-search', liveRankingEnv);
+      return getStructuredContent(body);
+    }
+
+    it.each([
+      '9mm', '9 mm lens', '9mm IR corrected M12', 'IR-corrected S-mount 9.0 mm', '9mm F/2.6 12 MP',
+      'Looking for a 9 mm M12 lens with IR correction', 'IR Corrected 9mm M12 Lens',
+    ])(
+      'finds the nominal product for "%s" and preserves its optical EFL', async query => {
+        expect(await search(query)).toMatchObject({
+          count: 1, source: 'live-lambda-dynamodb-lens-catalog',
+          results: [{ sku: 'CIL092', eflMm: 9.1, focalLengthMatch: 'nominal_product_handle' }],
+        });
+      },
+    );
+
+    it('ranks exact EFL before nominal matches before limiting, without reordering the cached catalog', async () => {
+      expect((await search('8mm', 1)).results).toMatchObject([{ sku: 'CIL562', focalLengthMatch: 'exact_efl' }]);
+      expect((await search('8 mm M12')).results).toMatchObject([{ sku: 'CIL083' }]);
+      expect((await search('9.1mm')).results).toMatchObject([{ sku: 'CIL092', focalLengthMatch: 'exact_efl' }]);
+      expect((await search('', 1)).results).toMatchObject([{ sku: 'CIL190' }]);
+    });
+
+    it.each([
+      '9mm C-mount', '9mm IR-cut', '9mm 2MP', '9mm f/2', '12mm C-mount', '9mm EFL',
+      '9mm effective focal length', '99mm', '.9mm', '8mm CS-mount',
+    ])(
+      'avoids guessing for "%s" and suggests a Shopify cross-check', async query => {
+        expect(await search(query)).toMatchObject({ count: 0, results: [], hint: expect.stringContaining('read_shopify_products') });
+      },
+    );
+
+    it('keeps the sensor-specific hint', async () => {
+      expect((await search('IMX477')).hint).toContain('match_lens_to_sensor');
+    });
+  });
+
   it('compares lenses from LIVE data and errors on a SKU absent from the live catalog', async () => {
     globalThis.fetch = (async () => Response.json(liveLambdaCatalog)) as typeof fetch;
 

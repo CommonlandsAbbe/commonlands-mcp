@@ -1,7 +1,8 @@
 import { getPurchaseOptions, checkoutEstimate } from './purchase-options';
 import { cadEnabled, cadModelForSku, requestCadDownload, serveCad, type CadEnv } from './cad-download';
 import { productMarkdown } from './product-markdown';
-import { resolveLiveProduct, normalizeMountText } from './product-resolver';
+import { resolveLiveProduct } from './product-resolver';
+import { searchLiveLenses } from './lens-search';
 import { fetchReadWithRetry, readFailureCategory } from './upstream-read';
 import { lensSpecifications, type LensSpecifications } from './lens-specifications';
 import { assessLensRequirements, validateLensRequirements, LENS_REQUIREMENTS_SCHEMA, type LensRequirements } from './lens-requirements';
@@ -272,7 +273,8 @@ const CALCULATE_FIELD_OF_VIEW_OUTPUT_SCHEMA = {
 const SERVER_INSTRUCTIONS = [
   `Commonlands MCP public endpoint is ${PUBLIC_MCP_ENDPOINT}. Use this endpoint in client configuration, metadata, and agent-facing descriptions.`,
   'Commonlands MCP helps agents select precision optics for machine vision, robotics, and embedded vision: M12 lenses, C-mount lenses, and lens field of view calculations.',
-  'Start with image sensor details: model, active area, resolution and pixel pitch. Establish the required horizontal FoV and working distance. Call match_lens_to_sensor to find lenses, then calculate_field_of_view for each final lens/sensor pair and preserve its distortion status. Resolve the chosen family with resolve_lens_product. Select its full SKU, then call get_purchase_options for the requested quantity. Use read_shopify_products for complete public specifications. Never treat a base-price estimate as a binding quote.',
+  'For a product inquiry, use search_lens_catalog with a short description such as "9mm IR corrected M12". Cross-check read_shopify_products if results are empty. Resolve filter and aperture options with resolve_lens_product. Confirm the full SKU and pass it with quantity to get_purchase_options. Stock alone cannot establish a dispatch date or lead time. Never treat a base-price estimate as a binding quote.',
+  'For sensor-based selection, start with image sensor details: model, active area, resolution and pixel pitch. Establish the required horizontal FoV and working distance. Call match_lens_to_sensor to find lenses, then calculate_field_of_view for each final lens/sensor pair and preserve its distortion status. Use read_shopify_products for complete public specifications.',
   FOV_COMPUTATION_RULE,
   'Do not run DIY optics math, interpolate catalog FoV, infer coverage, or assemble sensor-specific optical numbers outside Commonlands MCP computed responses.',
   'Source-labeling policy: label every optical or commerce claim with its source; preserve returned provenance.method, provenance.rev, coverage class, distortion-at-field-edge status, and Shopify live-read versus fixture/source-warning distinctions.',
@@ -389,11 +391,11 @@ const TOOLS: ToolDefinition[] = [
     name: 'search_lens_catalog',
     title: 'Search Commonlands lens catalog',
     description:
-      `Search the Commonlands lens catalog by SKU, mount, lens type, M12, C-mount, or application text. For total track length (TTL), query the optical part number and read totalTrackLengthMm on its live result. For sensor part numbers such as AR0234, IMX290, and IMX477, or any "lens for <sensor>" request, use match_lens_to_sensor instead — sensor names are not searchable text here. ${INTENT_OPTICS_RULE} This discovers candidate lenses from Commonlands catalog/live backend data; it does not replace calculate_field_of_view for sensor-specific HFOV/VFOV/DFOV and does not replace read_shopify_products for live stock/price/product truth.`,
+      'Find optical families by part number or short descriptions such as "9mm IR corrected M12" or "8 mm C-mount 12MP". Exact EFL matches rank first. For nominal_product_handle matches, report the optical value in eflMm. Add EFL for exact length only. Read totalTrackLengthMm for TTL. For sensor or FoV requirements use match_lens_to_sensor, then calculate_field_of_view. If search is empty, cross-check read_shopify_products with fewer terms. Resolve the family with resolve_lens_product and verify the selected full SKU in Shopify before quoting stock or price.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'SKU, title, mount, lens type, application, sensor, or field-of-view search text.' },
+        query: { type: 'string', description: 'Optical part number, focal length in mm, mount, lens type, product keywords, aperture (F/2.6), or resolution (12MP). Combine terms in any order.' },
         limit: { type: 'integer', minimum: 1, maximum: 25, default: 10 },
       },
       additionalProperties: false,
@@ -1959,12 +1961,9 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
     // matching tool instead of letting an empty result read as "no lenses fit".
     const sensorLikeQuery = /^(IMX|ISX|AR|OV|MT9)[0-9A-Z-]*$/i.test(query.trim());
     const sensorQueryHint = sensorLikeQuery
-      ? { hint: `"${query.trim()}" looks like a sensor part number. Lens search matches SKU, mount, lens type, and resolution text only — use match_lens_to_sensor for sensor-specific lens finding.` }
+      ? { hint: `"${query.trim()}" looks like a sensor part number. Use match_lens_to_sensor for sensor-specific lens finding.` }
       : {};
 
-    // Live search: enumerate the full live lens catalog and tokenized-match against
-    // SKU, mount, lens type, and resolution. This makes lens_type queries work, e.g.
-    // "telephoto" returns every lens with lensType Telephoto, keyed by clean part number.
     if (isFovLiveBackendEnabled(env)) {
       const sensor = await resolveSensor(env, SEARCH_REFERENCE_SENSOR);
       if (sensor) {
@@ -1977,6 +1976,9 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
             results,
             count: results.length,
             source: 'live-lambda-dynamodb-lens-catalog',
+            ...(!sensorLikeQuery && results.length === 0 ? {
+              hint: 'No optical catalog match. Check read_shopify_products with a shorter query such as the focal length or part number before concluding a product is unavailable.',
+            } : {}),
             ...sensorQueryHint,
           });
         }
@@ -3424,38 +3426,6 @@ function recommendationError(id: unknown, error: unknown): Response {
     return rpcError(id, { code: -32004, message });
   }
   return rpcError(id, { code: -32603, message: 'Internal recommendation error' });
-}
-
-// Tokenized search over the live lens catalog. Every whitespace-separated query term
-// must appear in the lens's searchable text (SKU, mount, lens type, resolution), in
-// any order, so a lens_type query like "telephoto" returns every Telephoto lens.
-function searchLiveLenses(
-  lenses: LiveLensInput[],
-  query: string,
-  limit: number,
-): Array<Record<string, unknown>> {
-  // Matches the tool inputSchema maximum of 25.
-  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 10, 1), 25);
-  const tokens = normalizeMountText(query).trim().split(/\s+/u).filter(Boolean);
-
-  const matched = tokens.length === 0
-    ? lenses
-    : lenses.filter((lens) => {
-        const searchable = normalizeMountText([lens.sku, lens.mount, lens.lensType, lens.resolution].join(' '));
-        return tokens.every((token) => searchable.includes(token));
-      });
-
-  return matched.slice(0, safeLimit).map((lens) => ({
-    sku: lens.sku,
-    mount: lens.mount,
-    lensType: lens.lensType,
-    eflMm: lens.eflMm,
-    fNumber: lens.fNumber,
-    imageCircleMm: lens.imageCircleMm,
-    resolution: lens.resolution,
-    productUrl: lens.productUrl,
-    ...lensSpecifications(lens),
-  }));
 }
 
 function summarizeLens(lens: LensCatalogItem): Omit<LensCatalogItem, 'source' | 'fixtureDistortion'> {
