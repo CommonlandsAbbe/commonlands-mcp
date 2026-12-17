@@ -392,12 +392,13 @@ const TOOLS: ToolDefinition[] = [
     name: 'search_lens_catalog',
     title: 'Search Commonlands lens catalog',
     description:
-      'Find optical families by part number or short descriptions such as "9mm IR corrected M12" or "8 mm C-mount 12MP". Exact EFL matches rank first. For nominal_product_handle matches, report the optical value in eflMm. Add EFL for exact length only. Read totalTrackLengthMm for TTL. For sensor or FoV requirements use match_lens_to_sensor, then calculate_field_of_view. If search is empty, cross-check read_shopify_products with fewer terms. Resolve the family with resolve_lens_product and verify the selected full SKU in Shopify before quoting stock or price.',
+      'Find lens families by part number or terms like "9mm IR corrected M12" or "3mm fisheye". A 3mm search includes 2.5 mm up to but excluding 3.5 mm. Exact matches rank first. Use "3mm EFL" for exact only. Report the actual eflMm and use totalTrackLengthMm for TTL. Pass nextOffset as offset for more results. For sensor or FoV requirements use match_lens_to_sensor, then calculate_field_of_view. If empty, check read_shopify_products with fewer terms. Resolve the family with resolve_lens_product and verify the full SKU in Shopify before quoting stock or price.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Optical part number, focal length in mm, mount, lens type, product keywords, aperture (F/2.6), or resolution (12MP). Combine terms in any order.' },
-        limit: { type: 'integer', minimum: 1, maximum: 25, default: 10 },
+        query: { type: 'string', description: 'Part number, focal length in mm, mount, lens type, product keywords, aperture (F/2.6), or resolution (12MP). A number alone means mm. Combine terms in any order.' },
+        limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Defaults to 25 for focal-length searches and 10 otherwise.' },
+        offset: { type: 'integer', minimum: 0, default: 0, description: 'For the next live catalog page, reuse the query with the previous nextOffset.' },
       },
       additionalProperties: false,
     },
@@ -1963,7 +1964,11 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
 
   if (toolName === 'search_lenses') {
     const query = typeof args.query === 'string' ? args.query : '';
-    const limit = typeof args.limit === 'number' ? args.limit : 10;
+    const limit = typeof args.limit === 'number' ? args.limit : undefined;
+    const offset = args.offset === undefined ? 0 : args.offset;
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
+      return rpcError(id, { code: -32602, message: 'offset must be a non-negative integer' });
+    }
     // Sensor part numbers are not searchable lens text; steer agents to the sensor
     // matching tool instead of letting an empty result read as "no lenses fit".
     const sensorLikeQuery = /^(IMX|ISX|AR|OV|MT9)[0-9A-Z-]*$/i.test(query.trim());
@@ -1976,14 +1981,14 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
       if (sensor) {
         const live = await fetchLiveLensCatalog(env, sensor);
         if (!('error' in live)) {
-          const results = searchLiveLenses(live.lenses, query, limit);
+          const page = searchLiveLenses(live.lenses, query, limit, offset);
           return toolResult(id, {
             schemaVersion: 'catalog.live.v1',
             generatedAt: new Date().toISOString(),
-            results,
-            count: results.length,
+            ...page,
+            count: page.results.length,
             source: 'live-lambda-dynamodb-lens-catalog',
-            ...(!sensorLikeQuery && results.length === 0 ? {
+            ...(!sensorLikeQuery && page.totalMatches === 0 ? {
               hint: 'No optical catalog match. Check read_shopify_products with a shorter query such as the focal length or part number before concluding a product is unavailable.',
             } : {}),
             ...sensorQueryHint,
@@ -1994,6 +1999,7 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
       return rpcError(id, { code: -32603, message: 'Live catalog reference sensor is unavailable.' });
     }
 
+    if (offset > 0) return rpcError(id, { code: -32602, message: 'Catalog pagination requires the live backend.' });
     const results = searchLenses(query, limit).map(summarizeLens);
     return toolResult(id, {
       schemaVersion: CATALOG_SNAPSHOT.schemaVersion,

@@ -8,6 +8,7 @@ export function lensSearchTerms(text: string): string[] {
     .replace(/\bcs[ -]?mount\b/g, 'csmount')
     .replace(/\bm12[ -]mount\b/g, 'm12')
     .replace(/\bwideangle\b/g, 'wide angle')
+    .replace(/\blowdistortion\b/g, 'low distortion')
     .replace(/\bfish[ -]eye\b/g, 'fisheye')
     .replace(/\binfrared\b/g, 'ir')
     .replace(/\bir[ -]correction\b/g, 'ir corrected')
@@ -28,25 +29,39 @@ function productTerms(url: string): string[] {
   return handle ? lensSearchTerms(handle) : [];
 }
 
-export function searchLiveLenses(lenses: LiveLensInput[], query: string, limit: number) {
-  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 10, 1), 25);
-  const description = query.trim().replace(/^(?:i (?:need|want|am looking for)|looking for|find)\s+/i, '');
-  const tokens = lensSearchTerms(description).filter(term => !filler.has(term));
+// Compute both endpoints from integer ticks. Adding 0.05 in floating point
+// can otherwise put a half step in both adjacent searches.
+function focalRange(focal: string) {
+  const value = focal.slice(0, -2);
+  const mm = Number(value);
+  const scale = 10 ** (value.split('.')[1]?.length ?? 0);
+  const tick = Math.round(mm * scale);
+  return { mm, lower: (tick - 0.5) / scale, upper: (tick + 0.5) / scale };
+}
+
+export function catalogQueryTerms(query: string) {
+  const description = query.trim().replace(/^(?:i (?:need|want|am looking for)|looking for|find|do you have|can you recommend)\s+/i, '');
+  const bareNumber = /^(?:\d{1,3}(?:\.\d{1,3})?|\.\d{1,3})$/.test(description);
+  return lensSearchTerms(bareNumber ? description + 'mm' : description);
+}
+
+export function searchLiveLenses(lenses: LiveLensInput[], query: string, limit?: number, offset = 0) {
+  const tokens = catalogQueryTerms(query).filter(term => !filler.has(term));
   const focal = tokens.find(term => /^\d+(?:\.\d+)?mm$/.test(term));
-  const requestedMm = focal ? Number(focal.slice(0, -2)) : undefined;
+  const range = focal ? focalRange(focal) : undefined;
+  const safeLimit = Math.min(Math.max(Math.trunc(limit ?? (focal ? 25 : 10)) || 10, 1), 25);
   const exactOnly = tokens.includes('efl');
   const words = tokens.filter(term => term !== focal && !(focal && term === 'efl'));
-  if (query.trim() && !tokens.length) return [];
-  if (requestedMm !== undefined && requestedMm <= 0) return [];
+  if ((query.trim() && !tokens.length) || (range && range.mm <= 0)) return { results: [], totalMatches: 0 };
 
   const matches = [];
   for (const lens of lenses) {
+    if (range) {
+      if (!Number.isFinite(lens.eflMm) || lens.eflMm <= 0) continue;
+      if (exactOnly ? lens.eflMm !== range.mm : lens.eflMm < range.lower || lens.eflMm >= range.upper) continue;
+    }
+    const delta = range ? Math.abs(lens.eflMm - range.mm) : 0;
     const handle = productTerms(lens.productUrl);
-    // A storefront name can round a focal length to the nearest millimetre.
-    // Require the actual label as evidence and reject conflicting/stale URLs.
-    const delta = requestedMm === undefined ? 0 : Math.abs(lens.eflMm - requestedMm);
-    if (focal && lens.eflMm <= 0) continue;
-    if (focal && delta > 0 && (exactOnly || delta > 0.5 || !handle.includes(focal))) continue;
 
     const sku = lens.sku.toLowerCase();
     const specs = lensSearchTerms([lens.mount, lens.lensType, lens.resolution].join(' '));
@@ -57,20 +72,23 @@ export function searchLiveLenses(lenses: LiveLensInput[], query: string, limit: 
       return specs.includes(term) || keywords.includes(term);
     });
     if (!matchesWords) continue;
-    matches.push({ lens, delta, exactSku: words.includes(sku) });
+    const basis = delta === 0 ? 'exact_efl' : focal && handle.includes(focal) ? 'nominal_product_handle' : 'rounded_efl';
+    matches.push({ lens, delta, basis, exactSku: words.includes(sku) });
   }
 
   matches.sort((a, b) => a.delta - b.delta || Number(b.exactSku) - Number(a.exactSku));
-  return matches.slice(0, safeLimit).map(({ lens, delta }) => ({
+  const results = matches.slice(offset, offset + safeLimit).map(({ lens, basis }) => ({
     sku: lens.sku,
     mount: lens.mount,
     lensType: lens.lensType,
     eflMm: lens.eflMm,
-    ...(focal ? { focalLengthMatch: delta === 0 ? 'exact_efl' : 'nominal_product_handle' } : {}),
+    ...(focal ? { focalLengthMatch: basis } : {}),
     fNumber: lens.fNumber,
     imageCircleMm: lens.imageCircleMm,
     resolution: lens.resolution,
     productUrl: lens.productUrl,
     ...lensSpecifications(lens),
   }));
+  const next = offset + results.length;
+  return { results, totalMatches: matches.length, ...(next < matches.length ? { nextOffset: next } : {}) };
 }
