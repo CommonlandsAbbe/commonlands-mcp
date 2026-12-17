@@ -2669,10 +2669,10 @@ describe('Commonlands MCP Worker', () => {
       url: `https://commonlands.com/products/${handle}`,
     }));
 
-    async function search(query: string, limit = 10) {
-      globalThis.fetch = async () => Response.json({ lenses, count: lenses.length, errors: [] });
+    async function search(query: string, limit?: number, offset?: number, catalog = lenses) {
+      globalThis.fetch = async () => Response.json({ lenses: catalog, count: catalog.length, errors: [] });
       const { body } = await rpc('tools/call', {
-        name: 'search_lens_catalog', arguments: { query, limit },
+        name: 'search_lens_catalog', arguments: { query, limit, offset },
       }, 'customer-search', liveRankingEnv);
       return getStructuredContent(body);
     }
@@ -2680,6 +2680,7 @@ describe('Commonlands MCP Worker', () => {
     it.each([
       '9mm', '9 mm lens', '9mm IR corrected M12', 'IR-corrected S-mount 9.0 mm', '9mm F/2.6 12 MP',
       'Looking for a 9 mm M12 lens with IR correction', 'IR Corrected 9mm M12 Lens',
+      'Do you have a 9mm M12 lens?', 'Can you recommend a 9mm lens?', '9',
     ])(
       'finds the nominal product for "%s" and preserves its optical EFL', async query => {
         expect(await search(query)).toMatchObject({
@@ -2704,6 +2705,71 @@ describe('Commonlands MCP Worker', () => {
         expect(await search(query)).toMatchObject({ count: 0, results: [], hint: expect.stringContaining('read_shopify_products') });
       },
     );
+
+    function catalogFor(efls: number[]) {
+      return efls.map((efl, i) => ({
+        ...lenses[0]!, partNum: 'CIL' + (600 + i), efl,
+        url: 'https://commonlands.com/products/fisheye-lens',
+      }));
+    }
+
+    it('assigns every EFL to one whole millimeter interval, including half steps without a product label', async () => {
+      const efls = [2.499, 2.5, 2.51, 3, 3.24, 3.499, 3.5, 3.51, 4.49];
+      const catalog = catalogFor(efls);
+      const found = [];
+      for (const mm of [2, 3, 4]) {
+        const page = await search(mm + 'mm', undefined, undefined, catalog);
+        const values = (page.results as JsonObject[]).map(r => Number(r.eflMm));
+        expect(values).toEqual(efls.filter(f => Math.round(f) === mm).sort((a, b) => Math.abs(a - mm) - Math.abs(b - mm)));
+        found.push(...values);
+      }
+      expect(found.sort((a, b) => a - b)).toEqual(efls);
+      const filtered = await search('3mm M12 fish-eye', undefined, undefined, catalog);
+      expect(filtered.results).toContainEqual(expect.objectContaining({ eflMm: 2.5, focalLengthMatch: 'rounded_efl' }));
+      expect(await search('3mm EFL', undefined, undefined, catalog)).toMatchObject({ count: 1, results: [{ eflMm: 3 }] });
+    });
+
+    it('uses decimal bounds without floating point drift or URL overrides', async () => {
+      const catalog = catalogFor([2.449, 2.45, 2.5, 2.549, 2.55, 2.555, 2.565]);
+      catalog[4]!.url = 'https://commonlands.com/products/2.5mm-fisheye';
+      const rounded = await search('2.5mm', undefined, undefined, catalog);
+      expect(rounded.results).toMatchObject([{ eflMm: 2.5 }, { eflMm: 2.549 }, { eflMm: 2.45 }]);
+      expect((await search('2.56mm', undefined, undefined, catalog)).results).toMatchObject([{ eflMm: 2.555 }]);
+      expect((await search('2.5mm EFL', undefined, undefined, catalog)).results).toMatchObject([{ eflMm: 2.5 }]);
+    });
+
+    it('keeps all ranked rows reachable when the catalog grows beyond one page', async () => {
+      const catalog = catalogFor(Array.from({ length: 28 }, (_, i) => 2.5 + i / 100));
+      const first = await search('3mm', undefined, undefined, catalog);
+      expect(first).toMatchObject({ count: 25, totalMatches: 28, nextOffset: 25 });
+      const last = await search('3mm', undefined, Number(first.nextOffset), catalog);
+      expect(last).toMatchObject({ count: 3, totalMatches: 28 });
+      expect(last.nextOffset).toBeUndefined();
+      expect([...(first.results as JsonObject[]), ...(last.results as JsonObject[])].map(r => r.sku))
+        .toEqual(catalog.map(r => r.partNum).reverse());
+      expect(await search('3mm', 1, 0, catalog)).toMatchObject({ count: 1, nextOffset: 1 });
+      const pastEnd = await search('3mm', 25, 28, catalog);
+      expect(pastEnd).toMatchObject({ count: 0, totalMatches: 28 });
+      expect(pastEnd.hint).toBeUndefined();
+    });
+
+    it.each([-1, 0.5, '1'])('rejects invalid offset %s', async offset => {
+      const { body } = await rpc('tools/call', {
+        name: 'search_lens_catalog', arguments: { query: '3mm', offset },
+      }, 'invalid-offset', liveRankingEnv);
+      expect(body).toMatchObject({ error: { code: -32602 } });
+    });
+
+    it('retains lens type and mount constraints across rounding boundaries', async () => {
+      const catalog = catalogFor([2.5, 2.6, 2.7, 3.5]).map((lens, i) => ({
+        ...lens, url: '', lens_type: ['Fisheye', 'Wide Angle', 'Low Distortion', 'Low Distortion'][i],
+      }));
+      for (const [term, value] of [['fish eye', 2.5], ['wide-angle', 2.6], ['low distortion', 2.7]] as const) {
+        const page = await search('3mm M12 ' + term, undefined, undefined, catalog);
+        expect(page.results).toMatchObject([{ eflMm: value }]);
+        expect((await search('3mm C-mount ' + term, undefined, undefined, catalog)).count).toBe(0);
+      }
+    });
 
     it('keeps the sensor-specific hint', async () => {
       expect((await search('IMX477')).hint).toContain('match_lens_to_sensor');
