@@ -3,7 +3,7 @@ import { normalizeMountText } from './product-resolver';
 import type { LiveLensInput } from './recommendations';
 
 // Keep decimal numbers intact so 9mm cannot match 19mm or 1.9mm.
-function terms(text: string): string[] {
+export function lensSearchTerms(text: string): string[] {
   const normalized = normalizeMountText(text.replace(/[‐‑–—]/g, '-'))
     .replace(/\bcs[ -]?mount\b/g, 'csmount')
     .replace(/\bm12[ -]mount\b/g, 'm12')
@@ -25,13 +25,13 @@ function productTerms(url: string): string[] {
   // Only the storefront handle contributes descriptive words. SKU, mount,
   // aperture and resolution must come from the optical record.
   const handle = /^https:\/\/(?:www\.)?commonlands\.com\/products\/([^/?#]+)/i.exec(url)?.[1];
-  return handle ? terms(handle) : [];
+  return handle ? lensSearchTerms(handle) : [];
 }
 
 export function searchLiveLenses(lenses: LiveLensInput[], query: string, limit: number) {
   const safeLimit = Math.min(Math.max(Math.trunc(limit) || 10, 1), 25);
   const description = query.trim().replace(/^(?:i (?:need|want|am looking for)|looking for|find)\s+/i, '');
-  const tokens = terms(description).filter(term => !filler.has(term));
+  const tokens = lensSearchTerms(description).filter(term => !filler.has(term));
   const focal = tokens.find(term => /^\d+(?:\.\d+)?mm$/.test(term));
   const requestedMm = focal ? Number(focal.slice(0, -2)) : undefined;
   const exactOnly = tokens.includes('efl');
@@ -49,7 +49,7 @@ export function searchLiveLenses(lenses: LiveLensInput[], query: string, limit: 
     if (focal && delta > 0 && (exactOnly || delta > 0.5 || !handle.includes(focal))) continue;
 
     const sku = lens.sku.toLowerCase();
-    const specs = terms([lens.mount, lens.lensType, lens.resolution].join(' '));
+    const specs = lensSearchTerms([lens.mount, lens.lensType, lens.resolution].join(' '));
     const keywords = handle.filter(term => /^(?:[a-z]+|ip\d+k?)$/.test(term) && !term.endsWith('mount'));
     const matchesWords = words.every(term => {
       if (term.startsWith('cil')) return sku.startsWith(term);

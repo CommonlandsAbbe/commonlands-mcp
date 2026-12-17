@@ -154,7 +154,7 @@ When a horizontal FoV target is supplied, ranking prioritizes full sensor covera
 then absolute target error, then heuristic score and SKU. Capped scores no longer
 cause an exact target match to lose to an alphabetically earlier lens.
 
-The Worker can write privacy-safe request/tool telemetry when a Cloudflare Analytics Engine binding named `MCP_ANALYTICS` is configured. Telemetry records only method, path, MCP method, tool name, status, client label, environment/version, HTTP status, and duration. It does **not** record request arguments, Shopify payloads, customer data, product IDs, cart IDs, secrets, or response bodies.
+The Worker writes one event per MCP request when the Cloudflare Analytics Engine binding `MCP_ANALYTICS` is configured. Each event records method, path, MCP method, tool name, status, client label, environment, version, HTTP status and duration. Live searches also carry the optical summary described below. The Worker excludes raw queries, customer messages, full variant SKUs, Shopify IDs, cart IDs, credentials and response bodies from search analytics.
 
 Example binding:
 
@@ -205,6 +205,45 @@ Earlier versions recorded these application failures as `ok`, so historical
 success rates can be overstated. Their true outcomes cannot be reconstructed
 from this dataset, because it deliberately excludes request/response payloads.
 Filter by `blob8` (deployed version) when comparing corrected success rates.
+
+### Search relevance
+
+Use `blob9` to select instrumented searches. Older events, failed requests, fixture responses, unfiltered browsing, direct SKU or handle reads and pagination requests have no search marker. An empty search still has status `ok`.
+
+| Field | Meaning |
+| --- | --- |
+| `blob9` | `catalog_search_v1` for live `search_lens_catalog` or `search_lenses`. `shopify_search_v1` for text queries through `read_shopify_products` or `search_catalog`. |
+| `blob10` | Up to 12 sorted, distinct optical terms from a fixed vocabulary and bounded numeric formats. For example, “9 mm IR corrected S-mount” becomes `9mm ir-corrected m12`. Searches without recognized terms or over 512 characters become `other`. |
+| `blob11` | Distinct CIL families in result order, separated by commas. Accessories can return products without a CIL family. |
+| `double3` | Returned optical rows or visible Shopify products on the first page, after limits. Multiple apertures can share a family. |
+| `double4` | 1 for zero returned rows or products, 0 otherwise. |
+
+Run these queries in Analytics Engine. The first ranks search terms by the estimated number of empty responses over seven days. The source marker keeps older events out of the denominator.
+
+```sql
+SELECT blob9 AS search_source, blob10 AS terms,
+       SUM(_sample_interval) AS searches,
+       SUM(_sample_interval * double4) AS zero_results,
+       100 * SUM(_sample_interval * double4) / SUM(_sample_interval) AS zero_pct,
+       SUM(_sample_interval * double3) / SUM(_sample_interval) AS mean_returned
+FROM commonlands_mcp_events
+WHERE timestamp >= NOW() - INTERVAL '7' DAY AND blob7 = 'production'
+  AND blob9 IN ('catalog_search_v1', 'shopify_search_v1')
+GROUP BY search_source, terms
+ORDER BY zero_results DESC, searches DESC LIMIT 50 FORMAT JSON
+```
+
+The second shows which families appeared together for each search. Compare the two sources to spot gaps in catalog coverage. Search summaries combine requests with the same recognized terms and cannot identify individual inquiries.
+
+```sql
+SELECT blob9 AS search_source, blob10 AS terms, blob11 AS families,
+       SUM(_sample_interval) AS searches
+FROM commonlands_mcp_events
+WHERE timestamp >= NOW() - INTERVAL '7' DAY AND blob7 = 'production'
+  AND blob9 IN ('catalog_search_v1', 'shopify_search_v1') AND double3 > 0
+GROUP BY search_source, terms, families
+ORDER BY searches DESC LIMIT 50 FORMAT JSON
+```
 
 ## Quick client setup
 
