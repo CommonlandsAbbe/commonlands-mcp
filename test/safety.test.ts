@@ -158,6 +158,18 @@ describe('search analytics', () => {
     expect(analytics[1]?.doubles?.slice(2)).toEqual([1, 0]);
   });
 
+  it('groups bare focal lengths with mm searches and excludes additional catalog pages', async () => {
+    const lenses = [lens, { ...lens, partNum: 'CIL508', efl: 8.5 }];
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses })));
+    await callTool('search_lens_catalog', { query: '9', limit: 1 }, optics);
+    await callTool('search_lens_catalog', { query: '9', limit: 1, offset: 1 }, optics);
+    await callTool('search_lens_catalog', { query: '9mm', offset: 0 }, optics);
+    expect(analytics[0]?.blobs?.slice(8)).toEqual(['catalog_search_v1', '9mm', 'CIL092']);
+    expect(analytics[1]?.blobs?.slice(8)).toEqual([]);
+    expect(analytics[1]?.doubles?.slice(2)).toEqual([]);
+    expect(analytics[2]?.blobs?.slice(8)).toEqual(['catalog_search_v1', '9mm', 'CIL092,CIL508']);
+  });
+
   it('counts a live miss as a successful call and never copies free text, URLs or contact details', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses: [lens] })));
     await callTool('search_lens_catalog', {

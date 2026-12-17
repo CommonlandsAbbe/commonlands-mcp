@@ -210,6 +210,8 @@ Filter by `blob8` (deployed version) when comparing corrected success rates.
 
 Use `blob9` to select instrumented searches. Older events, failed requests, fixture responses, unfiltered browsing, direct SKU or handle reads and pagination requests have no search marker. An empty search still has status `ok`.
 
+In the optical catalog, `3` and `3mm` share the label `3mm`. Both include 2.5 mm up to but excluding 3.5 mm. An exact search such as `3mm EFL` has its own label. Only the first page counts as a search. Follow [the catalog instructions](docs/agent-instructions.md#focal-length-searches) to retrieve the remaining rows.
+
 | Field | Meaning |
 | --- | --- |
 | `blob9` | `catalog_search_v1` for live `search_lens_catalog` or `search_lenses`. `shopify_search_v1` for text queries through `read_shopify_products` or `search_catalog`. |

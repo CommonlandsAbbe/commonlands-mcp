@@ -1,4 +1,4 @@
-import { lensSearchTerms } from './lens-search';
+import { catalogQueryTerms, lensSearchTerms } from './lens-search';
 
 // Searchable text is open-ended. Analytics accepts only bounded optical labels.
 const opticalLabels = new Set([
@@ -8,10 +8,10 @@ const opticalLabels = new Set([
 ]);
 const opticalValue = /^(?:cil\d{3}[a-z]?|\d{1,3}(?:\.\d{1,3})?(?:mm|mp)|f\d{1,2}(?:\.\d{1,2})?)$/;
 
-function opticalSummary(query: string): string {
+function opticalSummary(query: string, tokenize = lensSearchTerms): string {
   if (query.length > 512) return 'other';
   const text = query.split(/\s+/).filter(word => !/@|:\/\/|www\./i.test(word)).join(' ');
-  const terms = lensSearchTerms(text).join(' ')
+  const terms = tokenize(text).join(' ')
     .replace(/\b(ir corrected|ir cut|wide angle|mid range|low distortion|no distortion)\b/g, phrase => phrase.replace(' ', '-'))
     .split(' ');
   const labels = terms.filter(term => opticalLabels.has(term) || opticalValue.test(term));
@@ -35,10 +35,10 @@ function matchedFamilies(rows: unknown[]): string {
 export function searchAnalytics(tool: string, args: unknown, content: unknown) {
   if (!isRecord(content) || !isRecord(args)) return;
   if ((tool === 'search_lens_catalog' || tool === 'search_lenses') && content.schemaVersion === 'catalog.live.v1') {
-    if (typeof args.query !== 'string' || !args.query.trim() || !Array.isArray(content.results)) return;
+    if (args.offset || typeof args.query !== 'string' || !args.query.trim() || !Array.isArray(content.results)) return;
     return {
       source: 'catalog_search_v1',
-      terms: opticalSummary(args.query),
+      terms: opticalSummary(args.query, catalogQueryTerms),
       families: matchedFamilies(content.results),
       count: content.results.length,
     };
