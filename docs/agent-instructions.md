@@ -14,6 +14,20 @@ Catalog EFL, image circle, max FoV/FOV@image-circle, and distortion display fiel
 
 There is no `find_lenses` tool in the current public surface. For "find lenses for this sensor/target FoV" requests, the closest correct path is `match_lens_to_sensor`, optionally followed by `match_lens_to_sensor`, `compare_lenses`, and `read_shopify_products`.
 
+## Product inquiries
+
+1. Search with the customer's product terms, for example `search_lens_catalog({"query":"9mm IR corrected M12"})`. Report the optical EFL from `eflMm` (9.1 mm for CIL092). For an exact EFL requirement, search for `9mm EFL`.
+2. If the catalog returns no candidates, try `read_shopify_products({"query":"9mm"})` before ruling the product out. Check whether the customer needs a fixed lens or a zoom covering that length.
+3. Call `resolve_lens_product({"sku":"CIL092"})` and confirm the filter option. IR correction describes the optics. It does not select an IR-cut filter.
+4. Check the selected full SKU and requested quantity with `get_purchase_options`. Use `read_shopify_products` to verify price and stock per variant. Confirm dispatch, lead time and destination eligibility separately before promising shipment.
+
+### Focal length searches
+
+- A number alone means millimeters. `3`, `3mm` and `3.0 mm` find lenses from 2.5 mm up to but excluding 3.5 mm. At 3.5 mm a lens moves into the 4 mm results. The lens needs no focal length in its product URL.
+- A decimal narrows the range. `2.5mm` covers 2.45 mm up to but excluding 2.55 mm. Trailing zeros do not change the range. Add `EFL` to a length with units for an exact match.
+- Results rank by distance from the requested length. `focalLengthMatch` distinguishes `exact_efl`, an in-range match with a matching product URL label (`nominal_product_handle`), and other in-range matches (`rounded_efl`). Report the actual `eflMm` for all three.
+- Combine terms as needed, for example `3mm fisheye`, `3mm wide-angle M12` or `4mm low distortion`. The live catalog returns up to 25 rows by default for focal lengths and 10 otherwise. Several apertures can share a family. Compare `count` with `totalMatches` and pass `nextOffset` as `offset` with the same query until it is absent.
+
 ## Default Lens-Selection Workflow
 
 1. Identify the sensor model or active dimensions, resolution and pixel pitch.
