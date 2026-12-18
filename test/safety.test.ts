@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker, { type Env } from '../src/index';
+import worker, { __resetLensCatalogCacheForTests, type Env } from '../src/index';
 import { BodyTooLargeError, fetchWithTimeout, readJsonWithLimit, readTextWithLimit } from '../src/http-safety';
 import { __resetSensorStoreCacheForTests, getLiveSensorByPartNumber } from '../src/sensor-store';
 
 const encoder = new TextEncoder();
-const analytics: Array<{ blobs?: string[] }> = [];
+const analytics: Array<{ blobs?: string[]; doubles?: number[] }> = [];
 const baseEnv: Env = { MCP_ANALYTICS: { writeDataPoint: point => { analytics.push(point); } } };
 const shopifyEnv: Env = {
   SHOPIFY_CLIENT_ID: 'safety-test', SHOPIFY_CLIENT_SECRET: 'test-only-secret',
@@ -25,6 +25,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   analytics.length = 0;
+  __resetLensCatalogCacheForTests();
   __resetSensorStoreCacheForTests();
 });
 
@@ -132,6 +133,105 @@ describe('public product publication', () => {
     expect(products).toHaveLength(route === 'handle' ? 0 : 1);
     expect(JSON.stringify(products)).not.toContain('private-prototype');
     if (route === 'search') expect(products[0]?.productUrl).toBe(publicProduct.onlineStoreUrl);
+  });
+});
+
+describe('search analytics', () => {
+  const optics: Env = {
+    FOV_LIVE_BACKEND_ENABLED: 'true', FOV_API_KEY: 'test-only',
+    FOV_LAMBDA_ENDPOINT: 'https://ia97wrz7ag.execute-api.us-west-2.amazonaws.com/default/fov',
+  };
+  const lens = {
+    partNum: 'CIL092', efl: 9.1, hfov: 39, mount: 'M12',
+    url: 'https://commonlands.com/products/ir-corrected-9mm-m12-lens',
+  };
+
+  it('groups equivalent searches, counts returned rows after limit, and keeps distinct ranked families', async () => {
+    const lenses = [lens, lens, { ...lens, partNum: 'CIL090A', efl: 9 }];
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses })));
+    await callTool('search_lens_catalog', { query: '9mm IR corrected M12' }, optics);
+    await callTool('search_lenses', { query: 'S-mount IR-corrected lens 9.0 mm', limit: 1 }, optics);
+    expect(analytics).toHaveLength(2);
+    expect(analytics[0]?.blobs?.slice(8)).toEqual(['catalog_search_v1', '9mm ir-corrected m12', 'CIL090A,CIL092']);
+    expect(analytics[0]?.doubles?.slice(2)).toEqual([3, 0]);
+    expect(analytics[1]?.blobs?.slice(8)).toEqual(['catalog_search_v1', '9mm ir-corrected m12', 'CIL090A']);
+    expect(analytics[1]?.doubles?.slice(2)).toEqual([1, 0]);
+  });
+
+  it('groups bare focal lengths with mm searches and excludes additional catalog pages', async () => {
+    const lenses = [lens, { ...lens, partNum: 'CIL508', efl: 8.5 }];
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses })));
+    await callTool('search_lens_catalog', { query: '9', limit: 1 }, optics);
+    await callTool('search_lens_catalog', { query: '9', limit: 1, offset: 1 }, optics);
+    await callTool('search_lens_catalog', { query: '9mm', offset: 0 }, optics);
+    expect(analytics[0]?.blobs?.slice(8)).toEqual(['catalog_search_v1', '9mm', 'CIL092']);
+    expect(analytics[1]?.blobs?.slice(8)).toEqual([]);
+    expect(analytics[1]?.doubles?.slice(2)).toEqual([]);
+    expect(analytics[2]?.blobs?.slice(8)).toEqual(['catalog_search_v1', '9mm', 'CIL092,CIL508']);
+  });
+
+  it('counts a live miss as a successful call and never copies free text, URLs or contact details', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses: [lens] })));
+    await callTool('search_lens_catalog', {
+      query: 'ExampleBuyer 9 mm F/2.6 12 MP C-mount 555-0100 cil123@example.org https://test.invalid/25mm private-ref',
+      email: 'test@example.org',
+    }, optics);
+    expect(analytics[0]?.blobs?.[4]).toBe('ok');
+    expect(analytics[0]?.blobs?.slice(8)).toEqual(['catalog_search_v1', '12mp 9mm cmount f2.6', '']);
+    expect(analytics[0]?.doubles?.slice(2)).toEqual([0, 1]);
+    expect(JSON.stringify(analytics)).not.toMatch(/0100|cil123|example|25mm|private-ref/i);
+  });
+
+  it('counts Shopify products, strips variant suffixes and excludes subsequent pages and direct lookups', async () => {
+    const product = { id: 'gid://shopify/Product/42', status: 'ACTIVE', onlineStoreUrl: 'https://commonlands.com/products/demo' };
+    const nodes = ['CIL092-F2.6-M12ANIR', 'CIL092-F2.6-M12ABR650', 'PRIVATE'].map((sku, i) => ({
+      id: 'gid://shopify/ProductVariant/' + i, sku, product,
+    }));
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => String(url).includes('/oauth/')
+      ? Response.json({ access_token: 'test-token' }) : Response.json({ data: { productVariants: { nodes } } })));
+    await callTool('read_shopify_products', { query: '9 mm lens' }, shopifyEnv);
+    await callTool('search_catalog', { catalog: { query: 'undisclosed customer' } }, shopifyEnv);
+    await callTool('read_shopify_products', { query: '9mm', after: 'next' }, shopifyEnv);
+    await callTool('read_shopify_products', { sku: 'CIL092' }, shopifyEnv);
+    expect(analytics[0]?.blobs?.slice(8)).toEqual(['shopify_search_v1', '9mm', 'CIL092']);
+    expect(analytics[0]?.doubles?.slice(2)).toEqual([1, 0]);
+    expect(analytics[1]?.blobs?.slice(8)).toEqual(['shopify_search_v1', 'other', 'CIL092']);
+    expect(analytics).toHaveLength(4);
+    expect(analytics.slice(2).every(point => point.blobs?.length === 8)).toBe(true);
+    expect(JSON.stringify(analytics)).not.toMatch(/PRIVATE|M12ANIR|M12ABR650|gid:|undisclosed|test-token/);
+  });
+
+  it('counts an empty Shopify result and bounds long input without retaining it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => String(url).includes('/oauth/')
+      ? Response.json({ access_token: 'test-token' }) : Response.json({ data: { productVariants: { nodes: [] } } })));
+    await callTool('read_shopify_products', { query: '9mm' }, shopifyEnv);
+    expect(analytics[0]?.blobs?.slice(8)).toEqual(['shopify_search_v1', '9mm', '']);
+    expect(analytics[0]?.doubles?.slice(2)).toEqual([0, 1]);
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses: [lens] })));
+    await callTool('search_lens_catalog', { query: '9mm ' + 'private'.repeat(100) }, optics);
+    expect(analytics[1]?.blobs?.slice(8)).toEqual(['catalog_search_v1', 'other', '']);
+  });
+
+  it('returns the search response even when Analytics Engine fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses: [lens] })));
+    const result = await callTool('search_lens_catalog', { query: '9mm' }, {
+      ...optics, MCP_ANALYTICS: { writeDataPoint() { throw new Error('analytics unavailable'); } },
+    });
+    expect(result.result.structuredContent).toMatchObject({ count: 1, results: [{ sku: 'CIL092' }] });
+  });
+
+  it('excludes unfiltered browsing, fixtures and failed lookups from the zero-result rate', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ lenses: [lens] })));
+    await callTool('search_lens_catalog', {}, optics);
+    await callTool('search_lens_catalog', { query: '9mm' });
+    await callTool('search_lens_catalog', { query: '9mm' }, { ENVIRONMENT: 'production' });
+    await callTool('read_shopify_products', { query: '9mm' });
+    expect(analytics).toHaveLength(4);
+    for (const point of analytics) {
+      expect(point.blobs).toHaveLength(8);
+      expect(point.doubles).toHaveLength(2);
+    }
   });
 });
 

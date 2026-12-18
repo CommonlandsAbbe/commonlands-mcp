@@ -3,6 +3,7 @@ import { cadEnabled, cadModelForSku, requestCadDownload, serveCad, type CadEnv }
 import { productMarkdown } from './product-markdown';
 import { resolveLiveProduct } from './product-resolver';
 import { searchLiveLenses } from './lens-search';
+import { searchAnalytics } from './search-analytics';
 import { fetchReadWithRetry, readFailureCategory } from './upstream-read';
 import { lensSpecifications, type LensSpecifications } from './lens-specifications';
 import { assessLensRequirements, validateLensRequirements, LENS_REQUIREMENTS_SCHEMA, type LensRequirements } from './lens-requirements';
@@ -1102,25 +1103,26 @@ function responseStatusForTelemetry(response: Response): string {
   return 'ok';
 }
 
-async function jsonRpcStatusForTelemetry(response: Response): Promise<string> {
-  if (response.status >= 400) return responseStatusForTelemetry(response);
+async function jsonRpcOutcomeForTelemetry(response: Response): Promise<{ status: string; content?: unknown }> {
+  if (response.status >= 400) return { status: responseStatusForTelemetry(response) };
 
   try {
     const body = (await response.clone().json()) as unknown;
     if (isRecord(body) && isRecord(body.error)) {
       const code = typeof body.error.code === 'number' ? body.error.code : 'unknown';
-      return `jsonrpc_error_${code}`;
+      return { status: `jsonrpc_error_${code}` };
     }
     if (isRecord(body) && isRecord(body.result)) {
       const failure = toolFailureStatus(body.result.structuredContent);
-      if (failure) return `tool_error_${failure}`;
-      if (body.result.isError === true) return 'tool_error';
+      if (failure) return { status: `tool_error_${failure}` };
+      if (body.result.isError === true) return { status: 'tool_error' };
+      return { status: 'ok', content: body.result.structuredContent };
     }
   } catch {
-    return responseStatusForTelemetry(response);
+    return { status: responseStatusForTelemetry(response) };
   }
 
-  return 'ok';
+  return { status: 'ok' };
 }
 
 async function writeMcpTelemetry(env: Env, request: Request, payload: JsonRpcRequest | null, response: Response, startedAt: number): Promise<void> {
@@ -1128,18 +1130,23 @@ async function writeMcpTelemetry(env: Env, request: Request, payload: JsonRpcReq
 
   try {
     const method = methodNameForTelemetry(payload?.method);
+    const tool = toolNameForTelemetry(payload?.method, payload?.params);
+    const outcome = await jsonRpcOutcomeForTelemetry(response);
+    const args = isRecord(payload?.params) ? payload.params.arguments : undefined;
+    const search = searchAnalytics(tool, args, outcome.content);
     env.MCP_ANALYTICS.writeDataPoint({
       blobs: [
         request.method,
         new URL(request.url).pathname,
         method,
-        toolNameForTelemetry(payload?.method, payload?.params),
-        await jsonRpcStatusForTelemetry(response),
+        tool,
+        outcome.status,
         clientNameForTelemetry(request),
         env.ENVIRONMENT ?? UNKNOWN_ANALYTICS_VALUE,
         env.VERSION ?? SERVER_INFO.version,
+        ...(search ? [search.source, search.terms, search.families] : []),
       ],
-      doubles: [response.status, Date.now() - startedAt],
+      doubles: [response.status, Date.now() - startedAt, ...(search ? [search.count, Number(search.count === 0)] : [])],
       indexes: [method],
     });
   } catch {
