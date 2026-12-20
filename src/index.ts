@@ -1,5 +1,6 @@
 import { getPurchaseOptions, checkoutEstimate } from './purchase-options';
-import { cadEnabled, cadModelForSku, requestCadDownload, serveCad, type CadEnv } from './cad-download';
+import { cadEnabled, requestCadDownload, serveCad, type CadEnv } from './cad-download';
+import { cadModelForSku, fileTypes, listEngineeringFiles } from './engineering-files';
 import { productMarkdown } from './product-markdown';
 import { resolveLiveProduct } from './product-resolver';
 import { searchLiveLenses } from './lens-search';
@@ -274,6 +275,7 @@ const CALCULATE_FIELD_OF_VIEW_OUTPUT_SCHEMA = {
 const SERVER_INSTRUCTIONS = [
   `Commonlands MCP public endpoint is ${PUBLIC_MCP_ENDPOINT}. Use this endpoint in client configuration, metadata, and agent-facing descriptions.`,
   'Commonlands MCP helps agents select precision optics for machine vision, robotics, and embedded vision: M12 lenses, C-mount lenses, and lens field of view calculations.',
+  'For holder, lens or accessory STEP models and PDF drawings, resolve the full SKU and use list_engineering_files when available. Follow request_engineering_download preflight and ask permission before sending an email.',
   'For a product inquiry, use search_lens_catalog with a short description such as "9mm IR corrected M12". Cross-check read_shopify_products if results are empty. Resolve filter and aperture options with resolve_lens_product. Confirm the full SKU and pass it with quantity to get_purchase_options. Stock alone cannot establish a dispatch date or lead time. Never treat a base-price estimate as a binding quote.',
   'For sensor-based selection, start with image sensor details: model, active area, resolution and pixel pitch. Establish the required horizontal FoV and working distance. Call match_lens_to_sensor to find lenses, then calculate_field_of_view for each final lens/sensor pair and preserve its distortion status. Use read_shopify_products for complete public specifications.',
   FOV_COMPUTATION_RULE,
@@ -286,12 +288,35 @@ const SERVER_INSTRUCTIONS = [
   'Do not pass arbitrary URLs to Commonlands; its upstream endpoints are fixed and allowlisted. Commonlands does not accept client-supplied downstream tokens.',
 ].join(' ');
 
+const engineeringSelection = {
+  sku: { type: 'string', description: 'Full Shopify SKU, for example CLA018-LCP.' },
+  fileTypes: { type: 'array', minItems: 1, maxItems: 2, uniqueItems: true, items: { type: 'string', enum: [...fileTypes] } },
+};
+const cadPreflight = 'Before requesting a preview or asking for an email, use the workspace that will save the file to GET https://mcp.commonlands.com/cad/download without credentials. Expect HTTP 200 and the HTML page titled "Commonlands CAD download". If the workspace cannot make this request or the check fails, stop before registration and report the access issue.';
+
 const TOOLS: ToolDefinition[] = [
+  {
+    name: 'list_engineering_files', title: 'Find STEP models and PDF drawings',
+    description: 'List approved STEP (.stp) models and mechanical drawing PDFs for a lens, holder or accessory. Use the full SKU from resolve_lens_product. No email or registration required. A short family such as CLA018 can return a choice of SKUs. Check files and unavailable before requesting a download. A Shopify drawing image is a preview only.',
+    inputSchema: { type: 'object', required: ['sku'], additionalProperties: false, properties: engineeringSelection },
+  },
+  {
+    name: 'request_engineering_download', title: 'Request STEP models and PDF drawings',
+    description: [
+      'Use the full SKU and fileTypes from list_engineering_files. Request step, mechanical_drawing, or both with one confirmation.',
+      cadPreflight,
+      'Preview with sku and fileTypes only. Show the disclosure and ask permission to share the user’s email with Commonlands. After approval, repeat the selection with requestToken, email and confirm: true. The address is unverified.',
+      'Within 15 minutes fetch each files[].agentDownload with its supplied Authorization header. Keep private links and tokens secret. Verify each file against bytes and sha256. The browserUrl is for manual download.',
+    ].join(' '),
+    inputSchema: { type: 'object', required: ['sku', 'fileTypes'], additionalProperties: false, properties: {
+      ...engineeringSelection, requestToken: { type: 'string' }, email: { type: 'string', format: 'email' }, confirm: { type: 'boolean' },
+    } },
+  },
   {
     name: 'request_cad_download', title: 'Request a STEP model',
     description: [
       'Request a STEP file for a full variant SKU listed in resolve_lens_product.cadModels.',
-      'Before requesting a preview or asking for an email, use the workspace that will save the file to GET https://mcp.commonlands.com/cad/download without credentials. Expect HTTP 200 and the HTML page titled "Commonlands CAD download". If the workspace cannot make this request or the check fails, stop before registration and report the access issue.',
+      cadPreflight,
       'Preview with the selected SKU alone. Show the disclosure and ask permission to share the user’s email with Commonlands. After approval, send the same sku, requestToken, email and confirm: true. The address is unverified.',
       'Use agentDownload with its supplied Authorization header or give the user the private browserUrl. Keep credentials private and check the saved file against model.bytes and model.sha256.',
     ].join(' '),
@@ -313,7 +338,7 @@ const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'resolve_lens_product', title: 'Resolve a lens or accessory',
-    description: 'Look up a lens or accessory family such as CIL034 or CLA018. Select the full SKU from products[].variants[] using selectedOptions, or look up a full SKU such as CLA018-LCP directly. For STEP files, match that SKU to cadModels[].sku when available. Only use lens part numbers for sensor-specific optics.',
+    description: 'Look up a lens or accessory family such as CIL034 or CLA018. Select the full SKU from products[].variants[] using selectedOptions, or look up a full SKU such as CLA018-LCP directly. Use list_engineering_files for STEP models and PDF drawings. cadModels lists STEP mappings. Only use lens part numbers for sensor-specific optics.',
     inputSchema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'], additionalProperties: false },
   },
   {
@@ -1306,7 +1331,7 @@ function visibleTools(env: Env): ToolDefinition[] {
 }
 
 function isToolEnabled(name: string, env: Env): boolean {
-  if (name === 'request_cad_download') return cadEnabled(env);
+  if (['request_cad_download', 'list_engineering_files', 'request_engineering_download'].includes(name)) return cadEnabled(env);
   // Self-reported verification booleans are not payment authorization.
   if (name === 'complete_checkout') return false;
   if (name === 'cancel_cart' && !cartEndpointSupportsCancel(env)) return false;
@@ -1321,6 +1346,7 @@ function isToolEnabled(name: string, env: Env): boolean {
 // cart read destructive adds pointless approval friction in directory clients.
 const MUTATING_TOOL_NAMES = new Set([
   'request_cad_download',
+  'request_engineering_download',
   'create_cart',
   'update_cart',
   'cancel_cart',
@@ -1916,8 +1942,9 @@ async function toolCallResponse(id: unknown, params: unknown, env: Env): Promise
     return rpcError(id, { code: -32601, message: `Tool not found: ${params.name}` });
   }
   const args = normalizeAliasedToolArgs(toolName, isRecord(params.arguments) ? params.arguments : {});
-  if (toolName === 'request_cad_download') {
-    const result = toolResult(id, await requestCadDownload(env, args));
+  if (toolName === 'list_engineering_files') return toolResult(id, await listEngineeringFiles(env, args));
+  if (toolName === 'request_cad_download' || toolName === 'request_engineering_download') {
+    const result = toolResult(id, await requestCadDownload(env, args, toolName === 'request_cad_download'));
     result.headers.set('cache-control', 'private, no-store');
     return result;
   }

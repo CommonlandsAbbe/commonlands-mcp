@@ -8,7 +8,7 @@ Public MCP server for Commonlands precision optics. Use it to choose M12/C-mount
 - UCP discovery: `https://mcp.commonlands.com/.well-known/ucp`
 - Health check: `https://mcp.commonlands.com/healthz`
 - Client setup details: [`docs/client-connections.md`](docs/client-connections.md)
-- [Connect your assistant on Commonlands.com](https://commonlands.com/pages/agentic-mcp-for-m12-lenses-and-optics) · [Find a STEP file by part number](#from-a-lens-family-to-a-step-file)
+- [Connect your assistant on Commonlands.com](https://commonlands.com/pages/agentic-mcp-for-m12-lenses-and-optics) · [Find STEP models and drawings](#step-models-and-mechanical-drawings)
 - Agent instruction guide: [`docs/agent-instructions.md`](docs/agent-instructions.md)
 - Full live guide: [`docs/live-usage-and-integrations.md`](docs/live-usage-and-integrations.md)
 
@@ -40,13 +40,18 @@ Confirm variants, quantities and totals with the buyer before cart or RFQ action
 8. Create/update a Shopify cart only after explicit buyer confirmation of line items and quantities.
 9. For an agent-authorized purchase, use the cart response `agent_checkout` route in the buyer's separate [Shop MCP connection](https://shop.dev/docs/connect), before converting the cart through Commonlands. Shop handles sign-in and payment approval. Otherwise send the buyer to Shopify's returned checkout URL.
 
-## From a lens family to a STEP file
+## STEP models and mechanical drawings
 
-Call `resolve_lens_product` with `{"sku":"CIL034"}`. Each entry in `products[].variants[]` has a full SKU and its aperture, mechanical version and filter in `selectedOptions`. For F/2.7, M12A and the 660 nm IR-cut filter, the returned SKU is `CIL034-F2.7-M12A660`. Match that exact SKU to `cadModels[].sku`. If there is no match, that variant has no approved STEP file listed.
+For a holder, lens or accessory, start with the part number on the product page. Use the Commonlands MCP tools below when they appear in `tools/list`.
 
-1. From the workspace that will **save the file**, send a GET to `https://mcp.commonlands.com/cad/download` without credentials. Expect HTTP 200 and an HTML page titled **Commonlands CAD download**. If the workspace cannot reach it or gets a different response, stop before collecting an email. A working MCP connection alone does not test file access.
-2. Call `request_cad_download` with just the matched SKU. Show the returned disclosure and ask permission to share the address with Commonlands. After approval, send the same SKU and `requestToken` with the email and `confirm: true`. Commonlands records the stated address and requested model. Mailbox ownership is unverified.
-3. Fetch `agentDownload.url` with the supplied header within 15 minutes of approval. Check the saved byte count and SHA-256 against the model metadata. Keep the token and browser link private. [CAD pilot details](docs/cad-pilot.md)
+1. Call `resolve_lens_product({"sku":"CLA018"})`. Choose the full SKU from `products[].variants[]`. Check `selectedOptions` if several variants are listed.
+2. Call `list_engineering_files({"sku":"CLA018-LCP"})`. This shows available files without collecting an email. Use only the file types listed for the selected SKU. A drawing image on the product page is a preview.
+3. From the workspace that will **save the files**, send a GET to `https://mcp.commonlands.com/cad/download` without credentials. Expect HTTP 200 and a page titled **Commonlands CAD download**. If the check fails, stop before registration and report the access issue.
+4. To get both files, call `request_engineering_download({"sku":"CLA018-LCP","fileTypes":["step","mechanical_drawing"]})`. For one file, include only its type. Show the disclosure and ask permission to share the user's email with Commonlands.
+5. After approval, repeat the same selection with `requestToken`, the approved `email` and `confirm: true`. One registration covers the selected files for this SKU. Mailbox ownership is unverified.
+6. Within 15 minutes, fetch each `files[].agentDownload.url` with its supplied authorization header. Verify the saved byte count and SHA-256. Keep tokens and private browser links confidential.
+
+For STEP-only clients, `request_cad_download` still accepts a full SKU from `cadModels[]`, such as `CIL034-F2.7-M12A660`. See [file matching and registration](docs/engineering-files.md).
 
 ## FoV rule
 
@@ -70,7 +75,7 @@ If fixture data conflicts with `read_shopify_products` or the live FoV/sensor ba
 
 ## Current live surface
 
-On November 29, 2026, production advertised 22 tools, including `request_cad_download`. Check `tools/list` on your connection for current availability. Commerce uses Shopify UCP at `https://commonlands.com/api/ucp/mcp`. Cart responses include an `agent_checkout` route to the buyer's separate Shop MCP connection, where authorized agents can complete eligible purchases. Customers can also review and pay on Shopify. See [cart and checkout integration](docs/commerce.md).
+Check `tools/list` on your connection for current availability. Commerce uses Shopify UCP at `https://commonlands.com/api/ucp/mcp`. Cart responses include an `agent_checkout` route to the buyer's separate Shop MCP connection, where authorized agents can complete eligible purchases. Customers can also review and pay on Shopify. See [cart and checkout integration](docs/commerce.md).
 
 Key tools:
 
@@ -296,7 +301,7 @@ Non-secret config lives in `wrangler.toml` `[vars]`; credentials are Worker secr
 | `SENSOR_DDB_REGION` | `[vars]` | DynamoDB sensor table region. |
 | `FOV_API_KEY` | **secret** | Shared key the Worker sends to the FoV Lambda (`x-api-key`); must match the Lambda's `FOV_API_KEY` exactly (byte-for-byte, no trailing newline). |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | **secret** | Read-only IAM user credentials the Worker uses to read the sensor DynamoDB table (SigV4). |
-| `ENABLE_CAD_DOWNLOADS` | Worker variable | Enables the STEP pilot with the `CAD_DB` database and `CAD_MODELS` bucket bound. |
+| `ENABLE_CAD_DOWNLOADS` | Worker variable | Enables engineering file discovery and downloads with the `CAD_DB` database and `CAD_MODELS` bucket bound. |
 
 ### AWS / DynamoDB notes
 

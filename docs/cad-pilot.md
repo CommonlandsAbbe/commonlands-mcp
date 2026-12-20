@@ -1,6 +1,8 @@
 # CIL034 STEP pilot
 
-The private R2 bucket `commonlands-cad-models` contains the original archive and PDF. The pilot serves the extracted STEP for **CIL034-F2.7-M12A660**. The archive filename identifies v3, and the STEP declares millimetres. The model contains 68,845 bytes. Its SHA-256 is `ef14048fb394333025f10cf8f5c0368594c4478263df9af2aad4c401328d5f9c`. Other CIL034 configurations need separate engineering confirmation. The versioned mapping lives in `src/cad-download.ts`. Keep approved file bytes in private storage.
+The original `request_cad_download` flow remains available for STEP clients. Use the [engineering file tools](engineering-files.md) for current coverage and PDF drawings.
+
+The private R2 bucket `commonlands-cad-models` contains the original archive and PDF. The pilot serves the extracted STEP for **CIL034-F2.7-M12A660**. The archive filename identifies v3, and the STEP declares millimetres. The model contains 68,845 bytes. Its SHA-256 is `ef14048fb394333025f10cf8f5c0368594c4478263df9af2aad4c401328d5f9c`. The versioned mapping lives in `src/engineering-file-index.ts`. Keep approved file bytes in private storage.
 
 ## Agent flow
 
