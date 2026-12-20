@@ -32,6 +32,17 @@ export function mockShop(nodes: unknown[]) {
 afterEach(() => { vi.restoreAllMocks(); __resetLensCatalogCacheForTests(); });
 
 describe('live product truth', () => {
+  it('resolves holder families without selecting a sibling, a similar prefix or a partial SKU', async () => {
+    mockShop([shopVariant('CLA018-LCP'), shopVariant('CLA0180-PC', '124'), shopVariant('CLA018A-PC', '125')]);
+    const { result } = await callTool('resolve_lens_product', { sku: ' cla018 ' }, shopEnv);
+    expect(result.structuredContent).toMatchObject({
+      selectionStatus: 'requires_variant_selection', selectedVariant: null,
+      products: [{ variants: [{ sku: 'CLA018-LCP' }] }],
+    });
+    expect((await resolveLiveProduct(shopEnv, 'CLA018-LC')).selectionStatus).toBe('not_found');
+    expect((await resolveLiveProduct(shopEnv, 'CLA018-LCP')).selectedVariant?.sku).toBe('CLA018-LCP');
+    expect((await resolveLiveProduct(shopEnv, 'CLA018A')).products[0]?.variants.map(v => v.sku)).toEqual(['CLA018A-PC']);
+  });
   it('resolves a recommended lens absent from fixtures and requires a full variant SKU', async () => {
     mockShop([shopVariant('CIL359-F2.0'), shopVariant('CIL359-F2.4', '124'), shopVariant('CIL3590-F2.0', '125')]);
     const family = await resolveLiveProduct(shopEnv, 'CIL359');

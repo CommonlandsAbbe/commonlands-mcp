@@ -312,8 +312,8 @@ const TOOLS: ToolDefinition[] = [
     }, required: ['sku', 'quantity'], additionalProperties: false },
   },
   {
-    name: 'resolve_lens_product', title: 'Resolve a live lens product',
-    description: 'Resolve a lens family such as CIL034 to published Shopify variants. Select the full SKU from products[].variants[] using its selectedOptions, or look up that SKU directly. For STEP files, match the selected SKU to cadModels[].sku when available. Use the optical part number with calculate_field_of_view for sensor-specific optics.',
+    name: 'resolve_lens_product', title: 'Resolve a lens or accessory',
+    description: 'Look up a lens or accessory family such as CIL034 or CLA018. Select the full SKU from products[].variants[] using selectedOptions, or look up a full SKU such as CLA018-LCP directly. For STEP files, match that SKU to cadModels[].sku when available. Only use lens part numbers for sensor-specific optics.',
     inputSchema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'], additionalProperties: false },
   },
   {
