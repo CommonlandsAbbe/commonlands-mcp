@@ -3,12 +3,13 @@ import { readShopifyProducts, type ShopifyReadAdapterEnv } from './shopify-read-
 /** Only join on a full SKU or a delimited family prefix; never choose a sibling. */
 export async function resolveLiveProduct(env: ShopifyReadAdapterEnv, identifier: string) {
   const requested = identifier.trim().toUpperCase();
+  const isFamily = /^(?:CIL|CLA)\d{3}[A-Z]?$/.test(requested);
   const live = await readShopifyProducts(env, { sku: requested, limit: 25, includeMetafields: true });
   const products = live.products.map(product => ({
     ...product,
     variants: product.variants.filter(variant => {
       const sku = variant.sku.toUpperCase();
-      return sku === requested || (/^CIL\d{3}[A-Z]?$/.test(requested) && sku.startsWith(`${requested}-`));
+      return sku === requested || (isFamily && sku.startsWith(`${requested}-`));
     }),
   })).filter(product => product.variants.length > 0);
   const exact = products.flatMap(product => product.variants).filter(variant => variant.sku.toUpperCase() === requested);

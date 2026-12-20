@@ -16,6 +16,8 @@ There is no `find_lenses` tool in the current public surface. For "find lenses f
 
 ## Product inquiries
 
+For a lens holder or accessory, pass its short part number to `resolve_lens_product`. For example, `CLA018` lists the published options, including `CLA018-LCP`. Use the selected full SKU for file and purchase requests. A similar prefix alone does not establish a match.
+
 1. Search with the customer's product terms, for example `search_lens_catalog({"query":"9mm IR corrected M12"})`. Report the optical EFL from `eflMm` (9.1 mm for CIL092). For an exact EFL requirement, search for `9mm EFL`.
 2. If the catalog returns no candidates, try `read_shopify_products({"query":"9mm"})` before ruling the product out. Check whether the customer needs a fixed lens or a zoom covering that length.
 3. Call `resolve_lens_product({"sku":"CIL092"})` and confirm the filter option. IR correction describes the optics. It does not select an IR-cut filter.
